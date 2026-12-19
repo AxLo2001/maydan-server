@@ -156,7 +156,7 @@ $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
 $hasDb = (& $psql @base -tAc "select 1 from pg_database where datname = 'maydan'") 2>$null
 $ErrorActionPreference = $old
 if ("$hasDb".Trim() -ne '1') { RunNative $psql ($base + @('-c', 'create database maydan')) }
-foreach ($f in @('01-auth.sql', '02-schema.sql', '03-grants.sql', '04-social.sql', '05-challenges.sql', '06-accounts.sql', '07-seasons.sql', '08-report.sql', '09-push.sql')) { RunNative $psql ($base + @('-d', 'maydan', '-f', (Join-Path $App "sql\$f"))) }
+foreach ($f in @('01-auth.sql', '02-schema.sql', '03-grants.sql', '04-social.sql', '05-challenges.sql', '06-accounts.sql', '07-seasons.sql', '08-report.sql', '09-push.sql', '10-safety.sql')) { RunNative $psql ($base + @('-d', 'maydan', '-f', (Join-Path $App "sql\$f"))) }
 RunNative $psql ($base + @('-d', 'maydan', '-c', 'grant usage on schema auth to maydan; grant execute on function auth.sign_up(text,text,text), auth.sign_in(text,text) to maydan; grant execute on function auth.guest(text), auth.google(text,text,text), auth.upgrade_email(uuid,text,text), auth.upgrade_google(uuid,text,text), auth.cleanup_guests() to maydan; grant select, insert, delete on auth.refresh_tokens to maydan; grant select on auth.users to maydan;'))
 Remove-Item Env:\PGPASSWORD, Env:\PGOPTIONS -ErrorAction SilentlyContinue
 
@@ -222,6 +222,16 @@ if (`$Password.Length -lt 8) { Write-Host 'Password must be at least 8 character
 `$q = "select auth.set_password('" + `$Email.Replace("'", "''") + "', '" + `$Password.Replace("'", "''") + "')"
 `$r = & '$psql' -h 127.0.0.1 -U postgres -d maydan -tAc `$q
 if ("`$r".Trim() -eq 't') { Write-Host "Password changed for `$Email" } else { Write-Host "No account with email `$Email" }
+"@
+
+Set-Content -Path (Join-Path $Root 'maydan-reports.ps1') -Encoding ASCII -Value @"
+# usage (as Administrator):  C:\maydan\maydan-reports.ps1        shows reported names
+#                            C:\maydan\maydan-reports.ps1 12     takes away the name of report 12
+param([long]`$Id = 0)
+`$e = @{}; foreach (`$l in Get-Content '$EnvFile') { if (`$l -match '^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$') { `$e[`$Matches[1]] = `$Matches[2] } }
+`$env:PGPASSWORD = `$e.PGSUPER; `$env:PGCLIENTENCODING = 'UTF8'
+if (`$Id -gt 0) { & '$psql' -h 127.0.0.1 -U postgres -d maydan -tAc "select 'players renamed: ' || public.reset_reported_name(`$Id)" }
+else { & '$psql' -h 127.0.0.1 -U postgres -d maydan -o '$Root\reports.txt' -c 'select * from public.open_reports()'; notepad.exe '$Root\reports.txt' }
 "@
 
 Step '8/8 Checking'

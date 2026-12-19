@@ -159,6 +159,8 @@ const RPC = {
   weekly_report: { sql: 'select public.weekly_report() as v', args: () => [], one: true },
   save_push_token: { sql: 'select public.save_push_token($1)', args: (a) => [String(a.p_token || '')], none: true },
   delete_push_token: { sql: 'select public.delete_push_token($1)', args: (a) => [String(a.p_token || '')], none: true },
+  set_show_on_map: { sql: 'select public.set_show_on_map($1)', args: (a) => [a.p_on === true], none: true },
+  report_name: { sql: 'select public.report_name($1, $2)', args: (a) => [String(a.p_name || '').slice(0, 40), String(a.p_reason || '')], none: true },
   season_board: { sql: 'select rank::int as rank, name, pts::int as pts, is_me from public.season_board()', args: () => [] },
 };
 
@@ -294,6 +296,7 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     const m = String(e.message || e);
     if (/User already registered|Invalid login credentials|google_taken|google_bad|google_off|not a guest/.test(m)) return send(res, 400, { error: m.match(/User already registered|Invalid login credentials|google_taken|google_bad|google_off|not a guest/)[0] });
+    if (/Name not allowed/.test(m)) return send(res, 400, { error: 'Name not allowed' });
     if (/bad json|too large/.test(m)) return send(res, 400, { error: m });
     if (/not signed in|bad workout|bad token|unknown|violates|invalid input/.test(m)) return send(res, 400, { error: m });
     console.error(new Date().toISOString(), path, m);

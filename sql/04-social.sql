@@ -20,6 +20,9 @@ begin
   return n;
 end $$;
 
+-- a player's name is shown on the map only if they choose so (cells give away where someone lives)
+alter table public.profiles add column if not exists show_on_map boolean not null default false;
+
 -- ============ invite codes ============
 alter table public.profiles add column if not exists invite_code text;
 alter table public.profiles add column if not exists invited_by uuid references auth.users on delete set null;
@@ -191,7 +194,7 @@ begin
       where ev.id in (select id from public.events where user_id = auth.uid() and not seen order by id desc limit 20)
       returning ev.kind, ev.actor, ev.amount, ev.created_at
     )
-    select e.kind, coalesce(p.name, 'لاعب'), e.amount, e.created_at
+    select e.kind, case when e.kind = 'stolen' and not coalesce(p.show_on_map, false) then 'لاعب' else coalesce(p.name, 'لاعب') end, e.amount, e.created_at
     from e left join public.profiles p on p.id = e.actor
     order by e.created_at desc;
 end $$;
@@ -214,6 +217,7 @@ begin
     'name', (select name from public.profiles where id = uid),
     'challenge', case when to_regprocedure('public.challenge_state(uuid)') is not null then public.challenge_state(uid) end,
     'season', case when to_regprocedure('public.season_state(uuid)') is not null then public.season_state(uid) end,
+    'show_on_map', (select show_on_map from public.profiles where id = uid),
     'invite_code', (select invite_code from public.profiles where id = uid),
     'today', (select jsonb_build_object('km', coalesce(sum(km + indoor_km), 0), 'indoor_km', coalesce(sum(indoor_km), 0), 'new_cells', coalesce(sum(new_cells), 0), 'steals', coalesce(sum(steals), 0), 'steps', coalesce(sum(steps), 0), 'kcal', coalesce(sum(kcal), 0))
               from public.workouts where user_id = uid and day = d),

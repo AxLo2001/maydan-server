@@ -29,6 +29,11 @@ Set-ExecutionPolicy Bypass -Scope Process -Force; [Net.ServicePointManager]::Sec
 | تغيير كلمة مرور مستخدم | `sudo maydan-password user@email.com NewPass123` |
 | النسخ الاحتياطية (يومياً، آخر 14 يوم) | `/var/backups/maydan` |
 
+## البلاغات عن الأسماء
+
+عرض البلاغات: `C:\maydan\maydan-reports.ps1` على Windows أو `sudo maydan-reports` على Linux.
+لتغيير اسم مخالف ومنع استخدامه، أضف رقم البلاغ: `C:\maydan\maydan-reports.ps1 12`.
+
 ## الأمان
 
 - كلمات المرور مشفرة بـ bcrypt داخل قاعدة البيانات.

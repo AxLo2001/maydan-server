@@ -29,7 +29,7 @@ create or replace function public.events_push() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
   perform pg_notify('maydan_push', json_build_object('user_id', new.user_id, 'kind', new.kind, 'amount', new.amount,
-    'actor', (select name from public.profiles where id = new.actor))::text);
+    'actor', (select case when new.kind = 'stolen' and not show_on_map then 'لاعب' else name end from public.profiles where id = new.actor))::text);
   return new;
 end $$;
 drop trigger if exists events_push on public.events;
