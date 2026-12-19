@@ -16,7 +16,9 @@ begin
 end $$;
 
 -- sign in with Google (the server already checked Google's signature on the token).
--- Same Google account -> same player. A verified email that already has an account gets linked to it.
+-- Same Google account -> same player. An email that already has an account gets linked to it. Sign-up never checked who owns
+-- that email, so the old password and sessions stop working: otherwise someone could sign up with another person's
+-- email first, wait for them to come in with Google, and share the account.
 create or replace function auth.google(p_sub text, p_email text, p_name text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare v_id uuid;
@@ -28,7 +30,9 @@ begin
   end if;
   select id into v_id from auth.users where lower(email) = lower(p_email) and not is_guest;
   if v_id is not null then
-    update auth.users set google_sub = p_sub, last_sign_in_at = now() where id = v_id;
+    update auth.users set google_sub = p_sub, last_sign_in_at = now(),
+      password_hash = public.crypt(encode(public.gen_random_bytes(24), 'base64'), public.gen_salt('bf', 6)) where id = v_id;
+    delete from auth.refresh_tokens where user_id = v_id;
     return jsonb_build_object('id', v_id, 'created', false);
   end if;
   insert into auth.users (email, password_hash, raw_user_meta_data, last_sign_in_at, google_sub)

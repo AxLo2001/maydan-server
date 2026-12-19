@@ -16,7 +16,7 @@ create table if not exists public.workouts (
   client_id text not null,
   started_at timestamptz not null,
   day date not null,
-  mode text not null check (mode in ('walk', 'run')),
+  mode text not null check (mode in ('walk', 'run', 'bike')),
   km numeric(7,3) not null check (km >= 0 and km <= 100),
   secs integer not null check (secs >= 0 and secs <= 86400),
   pts integer not null default 0,
@@ -25,6 +25,9 @@ create table if not exists public.workouts (
   created_at timestamptz not null default now(),
   unique (user_id, client_id)
 );
+-- قواعد البيانات القديمة: نسمح بنوع الدراجة
+alter table public.workouts drop constraint if exists workouts_mode_check;
+alter table public.workouts add constraint workouts_mode_check check (mode in ('walk', 'run', 'bike'));
 create index if not exists workouts_user_day on public.workouts (user_id, day);
 
 -- كل النقاط (تمارين، مهمات، صندوق المكافأة) في دفتر واحد. السبب فريد لكل مستخدم فما تنحسب مرتين.
@@ -121,23 +124,24 @@ declare
   v_start timestamptz := coalesce((p->>'started_at')::timestamptz, now());
   v_streak integer; v_mult numeric; v_base integer; v_pts integer;
   v_new integer := 0; v_steal integer := 0; v_max_cells integer;
+  v_max_speed numeric := case when v_mode = 'bike' then 12.5 else 7 end;  -- متر في الثانية
   c jsonb; prev uuid; existing public.workouts;
 begin
   if uid is null then raise exception 'not signed in'; end if;
-  if v_client is null or v_mode not in ('walk', 'run') then raise exception 'bad workout'; end if;
+  if v_client is null or v_mode not in ('walk', 'run', 'bike') then raise exception 'bad workout'; end if;
 
   select * into existing from public.workouts where user_id = uid and client_id = v_client;
   if found then
     return jsonb_build_object('pts', existing.pts, 'new_cells', existing.new_cells, 'steals', existing.steals, 'duplicate', true);
   end if;
 
-  -- أسرع من 25 كم/س متوسط = غير منطقي للمشي أو الجري: نقص المسافة على هذا الحد
-  if v_secs > 0 and v_km * 1000 / v_secs > 7 then v_km := round(v_secs * 7 / 1000.0, 3); end if;
+  -- أسرع من 25 كم/س متوسط = غير منطقي للمشي أو الجري: نقص المسافة على هذا الحد (الدراجة 45 كم/س)
+  if v_secs > 0 and v_km * 1000 / v_secs > v_max_speed then v_km := round(v_secs * v_max_speed / 1000.0, 3); end if;
   if v_secs = 0 then v_km := 0; end if;
 
   v_streak := public.streak_for(uid);
   v_mult := 1 + least(v_streak, 10) * 0.05;
-  v_base := round(v_km * (case when v_mode = 'run' then 15 else 10 end) * v_mult);
+  v_base := round(v_km * (case v_mode when 'run' then 15 when 'bike' then 4 else 10 end) * v_mult);
 
   v_max_cells := greatest(10, ceil(v_km * 60)::integer);
   for c in select * from jsonb_array_elements(coalesce(p->'cells', '[]'::jsonb)) limit v_max_cells loop
@@ -152,7 +156,8 @@ begin
     end if;
   end loop;
 
-  v_pts := v_base + v_new * 5 + v_steal * 8;
+  -- خلايا الدراجة أقل نقاطاً لأنها تغطي حوالي أربع أضعاف المشي في الساعة
+  v_pts := v_base + v_new * (case when v_mode = 'bike' then 1 else 5 end) + v_steal * (case when v_mode = 'bike' then 2 else 8 end);
 
   insert into public.workouts (user_id, client_id, started_at, day, mode, km, secs, pts, new_cells, steals)
   values (uid, v_client, v_start, (v_start at time zone 'Asia/Riyadh')::date, v_mode, v_km, v_secs, v_pts, v_new, v_steal);

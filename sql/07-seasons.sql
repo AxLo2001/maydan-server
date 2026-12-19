@@ -93,6 +93,9 @@ begin
 end $$;
 
 revoke all on function public.season_tick(), public.season_state(uuid) from public, anon, authenticated;
+do $$ begin   -- the server runs this every few minutes
+  if exists (select 1 from pg_roles where rolname = 'maydan') then grant execute on function public.season_tick() to maydan; end if;
+end $$;
 grant execute on function public.season_board() to authenticated;
 grant select on public.season_awards to authenticated;
 select public.season_tick();

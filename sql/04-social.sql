@@ -63,6 +63,9 @@ alter table public.events enable row level security;
 drop policy if exists "events: read own" on public.events;
 create policy "events: read own" on public.events for select to authenticated using (user_id = (select auth.uid()));
 
+-- cells that are not real H3 cells of the game's size (sent by a modified app before the server checked them)
+delete from public.cells where cell !~ '^8b[0-9a-f]{10}fff$';
+
 -- ============ log_workout: also records who lost cells and rewards invites ============
 create or replace function public.log_workout(p jsonb) returns jsonb
 language plpgsql security definer set search_path = '' as $$
@@ -77,38 +80,54 @@ declare
   v_kcal integer := greatest(0, coalesce((p->>'kcal')::numeric, 0)::integer);
   v_indoor numeric := greatest(0, least(50, coalesce((p->>'indoor_km')::numeric, 0)));
   v_indoor_pts integer := 0;
+  v_bike boolean := coalesce(p->>'mode', 'walk') = 'bike';
+  v_max_speed numeric := case when coalesce(p->>'mode', 'walk') = 'bike' then 12.5 else 7 end;   -- metres a second: 45 km/h, 25 km/h
+  v_born timestamptz; v_day date;
   v_streak integer; v_mult numeric; v_base integer; v_pts integer;
   v_new integer := 0; v_steal integer := 0; v_max_cells integer;
   v_victims jsonb := '{}'::jsonb; v_key text; v_inviter uuid; v_bonus integer := 0;
   c jsonb; prev uuid; existing public.workouts;
 begin
   if uid is null then raise exception 'not signed in'; end if;
-  if v_client is null or v_mode not in ('walk', 'run') then raise exception 'bad workout'; end if;
+  if v_client is null or v_mode not in ('walk', 'run', 'bike') then raise exception 'bad workout'; end if;
   if to_regprocedure('public.season_tick()') is not null then perform public.season_tick(); end if;  -- a new month closes the old season first
 
+  perform pg_advisory_xact_lock(hashtextextended(uid::text, 7));   -- one workout at a time per player, so the daily limits hold
   select * into existing from public.workouts where user_id = uid and client_id = v_client;
   if found then
     return jsonb_build_object('pts', existing.pts, 'new_cells', existing.new_cells, 'steals', existing.steals, 'duplicate', true);
   end if;
 
-  if v_secs > 0 and v_km * 1000 / v_secs > 7 then v_km := round(v_secs * 7 / 1000.0, 3); end if;
+  -- nobody trains before the account exists (stops throw-away guests from collecting the invite bonus in a second)
+  select created_at into v_born from auth.users where id = uid;
+  v_secs := least(v_secs, greatest(0, extract(epoch from now() - v_born) + 30)::integer);
+  -- the start time comes from the phone: not in the future, and at most 7 days back (a workout that waited for the internet)
+  if v_start > now() - make_interval(secs => v_secs) then v_start := now() - make_interval(secs => v_secs); end if;
+  if v_start < now() - interval '7 days' then v_start := now() - interval '7 days'; end if;
+  v_day := (v_start at time zone 'Asia/Riyadh')::date;
+
+  if v_secs > 0 and v_km * 1000 / v_secs > v_max_speed then v_km := round(v_secs * v_max_speed / 1000.0, 3); end if;
+  -- a day has limits: 60 km on foot, 200 km by bike
+  v_km := least(v_km, greatest(0, (case when v_bike then 200 else 60 end) - (select coalesce(sum(km), 0) from public.workouts
+                                   where user_id = uid and day = v_day and (mode = 'bike') = v_bike)));
   if v_secs = 0 then v_km := 0; end if;
+  if v_bike then v_steps := 0; v_indoor := 0; end if;         -- no steps on a bike, so no indoor distance from steps
   v_steps := least(v_steps, v_secs * 4);                      -- nobody takes more than 4 steps a second
   -- indoor distance must be backed by steps (at most 1.1 m a step), by time (walking 2.2 m/s, running 3.5 m/s),
   -- stay under the overall speed limit, and adds up to at most 5 km a day
   v_indoor := least(v_indoor, v_steps * 0.0011, v_secs * (case when v_mode = 'run' then 3.5 else 2.2 end) / 1000.0,
                     greatest(0, v_secs * 7 / 1000.0 - v_km),
                     greatest(0, 5 - (select coalesce(sum(indoor_km), 0) from public.workouts
-                                     where user_id = uid and day = (v_start at time zone 'Asia/Riyadh')::date)));
+                                     where user_id = uid and day = v_day)));
   v_indoor := round(v_indoor, 3);
   v_steps := least(v_steps, ceil((v_km + v_indoor) * 2000)::integer + 300); -- steps must match the distance (shaking the phone does not count)
   v_kcal := least(v_kcal, ceil((v_km + v_indoor) * 200)::integer, 5000);
 
   v_streak := public.streak_for(uid);
   v_mult := 1 + least(v_streak, 10) * 0.05;
-  v_base := round(v_km * (case when v_mode = 'run' then 15 else 10 end) * v_mult);
+  v_base := round(v_km * (case v_mode when 'run' then 15 when 'bike' then 4 else 10 end) * v_mult);
 
-  v_max_cells := greatest(10, ceil(v_km * 60)::integer);
+  v_max_cells := ceil(v_km * 60)::integer;                     -- no distance, no cells
   for c in select * from jsonb_array_elements(coalesce(p->'cells', '[]'::jsonb)) limit v_max_cells loop
     select owner into prev from public.cells where cell = c->>'c' for update;
     if not found then
@@ -123,10 +142,10 @@ begin
   end loop;
 
   v_indoor_pts := round(v_indoor * 5 * v_mult);                -- indoor distance earns half the walking rate
-  v_pts := v_base + v_indoor_pts + v_new * 5 + v_steal * 8;
+  v_pts := v_base + v_indoor_pts + v_new * (case when v_bike then 1 else 5 end) + v_steal * (case when v_bike then 2 else 8 end);  -- a bike covers about 4 times as many cells an hour
 
   insert into public.workouts (user_id, client_id, started_at, day, mode, km, secs, pts, new_cells, steals, steps, kcal, indoor_km)
-  values (uid, v_client, v_start, (v_start at time zone 'Asia/Riyadh')::date, v_mode, v_km, v_secs, v_pts, v_new, v_steal, v_steps, v_kcal, v_indoor);
+  values (uid, v_client, v_start, v_day, v_mode, v_km, v_secs, v_pts, v_new, v_steal, v_steps, v_kcal, v_indoor);
   if v_pts > 0 then
     insert into public.points (user_id, amount, reason) values (uid, v_pts, 'workout:' || v_client);
   end if;

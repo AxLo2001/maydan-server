@@ -59,7 +59,8 @@ async function handle(pool, e) {
 
 function listen(pool, connectionString) {
   const c = new Client({ connectionString });
-  const retry = () => { try { c.end(); } catch {} setTimeout(() => listen(pool, connectionString), 5000); };
+  let gone = false;
+  const retry = () => { if (gone) return; gone = true; try { c.end(); } catch {} setTimeout(() => listen(pool, connectionString), 5000); };
   c.on('error', retry);
   c.on('notification', (n) => { try { handle(pool, JSON.parse(n.payload)).catch((err) => console.error('push', err.message)); } catch {} });
   c.connect().then(() => c.query('LISTEN maydan_push')).then(() => console.log('push notifications on (project ' + key.project_id + ')')).catch(retry);

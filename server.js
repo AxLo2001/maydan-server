@@ -6,6 +6,7 @@
 const http = require('http');
 const crypto = require('crypto');
 const { Pool } = require('pg');
+const h3 = require('h3-js');
 
 // optional settings file (used on Windows): KEY=VALUE lines in ../maydan.env or ENV_FILE
 (() => {
@@ -21,6 +22,8 @@ const PORT = +process.env.PORT || 3000;
 const SECRET = process.env.JWT_SECRET;
 if (!SECRET || SECRET.length < 32) { console.error('JWT_SECRET missing or too short'); process.exit(1); }
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
+// PostgreSQL restarted or dropped an idle connection: without this listener Node would exit
+pool.on('error', (e) => console.error(new Date().toISOString(), 'database connection lost:', e.message));
 const ACCESS_TTL = 60 * 60;            // 1 hour
 // Google sign-in: the OAuth "Web client ID" (or several, comma separated). Empty = Google sign-in switched off.
 const GOOGLE_IDS = String(process.env.GOOGLE_CLIENT_IDS || process.env.GOOGLE_CLIENT_ID || '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -113,18 +116,43 @@ function send(res, code, obj) {
 }
 function body(req) {
   return new Promise((ok, bad) => {
-    let s = ''; req.on('data', (d) => { s += d; if (s.length > 2e6) { bad(new Error('too large')); req.destroy(); } });
-    req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch { bad(new Error('bad json')); } });
+    let s = ''; req.setEncoding('utf8');          // keeps Arabic letters whole when they fall between two chunks
+    req.on('data', (d) => { s += d; if (s.length > 2e6) { bad(new Error('too large')); req.destroy(); } });
+    req.on('end', () => { try { const v = s ? JSON.parse(s) : {}; ok(v && typeof v === 'object' ? v : {}); } catch { bad(new Error('bad json')); } });
   });
 }
 const emailOk = (e) => typeof e === 'string' && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e.trim()) && e.length <= 200;
 
+/* the phone's list of cells is not trusted: only real H3 cells of the game's size, once each, with the position worked out
+   here instead of the one that was sent, and nothing far away from where the workout began */
+const CELL_RES = 11, MAX_SPREAD_KM = 150;
+function cleanWorkout(p) {
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return {};
+  const cells = [], seen = new Set(); let first = null;
+  for (const x of Array.isArray(p.cells) ? p.cells.slice(0, 8000) : []) {
+    const c = x && x.c;
+    if (typeof c !== 'string' || !/^[0-9a-f]{15}$/.test(c) || seen.has(c) || !h3.isValidCell(c) || h3.getResolution(c) !== CELL_RES) continue;
+    seen.add(c);
+    const ll = h3.cellToLatLng(c); if (!first) first = ll;
+    if (h3.greatCircleDistance(first, ll, 'km') <= MAX_SPREAD_KM) cells.push({ c, lat: ll[0], lng: ll[1] });
+  }
+  return Object.assign({}, p, { cells });
+}
+/* at most about 50 km of map per request, so nobody can download where every player lives in one call */
+function viewBox(a) {
+  const v = [+a.s, +a.w, +a.n, +a.e];
+  if (!v.every(Number.isFinite)) throw new Error('invalid input');
+  const cut = (lo, hi) => { const mid = (lo + hi) / 2, half = Math.min(Math.max(hi - lo, 0) / 2, 0.25); return [mid - half, mid + half]; };
+  const [s, n] = cut(v[0], v[2]), [w, e] = cut(v[1], v[3]);
+  return [s, w, n, e];
+}
+
 const RPC = {
-  log_workout: { sql: 'select public.log_workout($1::jsonb) as v', args: (a) => [JSON.stringify(a.p || {})], one: true },
+  log_workout: { sql: 'select public.log_workout($1::jsonb) as v', args: (a) => [JSON.stringify(cleanWorkout(a.p))], one: true },
   claim: { sql: 'select public.claim($1) as v', args: (a) => [String(a.p_id || '')], one: true },
   my_stats: { sql: 'select public.my_stats() as v', args: () => [], one: true },
   weekly_board: { sql: 'select rank::int as rank, name, pts::int as pts, is_me from public.weekly_board()', args: () => [] },
-  cells_in_view: { sql: 'select * from public.cells_in_view($1, $2, $3, $4)', args: (a) => [+a.s, +a.w, +a.n, +a.e] },
+  cells_in_view: { sql: 'select * from public.cells_in_view($1, $2, $3, $4)', args: viewBox },
   delete_my_account: { sql: 'select public.delete_my_account()', args: () => [], none: true },
   redeem_invite: { sql: 'select public.redeem_invite($1) as v', args: (a) => [String(a.p_code || '').slice(0, 12)], one: true },
   my_events: { sql: 'select * from public.my_events()', args: () => [] },
@@ -173,20 +201,19 @@ ${dl ? `<a class="b g" href="${esc(dl)}">حمّل التطبيق</a>` : '<p clas
 }
 
 const server = http.createServer(async (req, res) => {
-  const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
-  const url = new URL(req.url, 'http://x');
-  const path = url.pathname;
+  const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',').pop().trim();   // the last one is written by Caddy
+  const path = String(req.url || '/').split('?')[0];      // not new URL(): it throws on addresses such as "//" and that stopped the whole server
   if (req.method === 'OPTIONS') return send(res, 204, {});
   try {
     if (path === '/health') { await pool.query('select 1'); return send(res, 200, { ok: true }); }
-    if (req.method === 'GET' && /^\/i\/[A-Za-z0-9]{4,12}$/.test(path)) return invitePage(res, path.slice(3).toUpperCase());
+    if (req.method === 'GET' && /^\/i\/[A-Za-z0-9]{4,12}$/.test(path)) return await invitePage(res, path.slice(3).toUpperCase());
     if (req.method === 'GET' && (path === '/privacy' || path === '/privacy/')) return staticPage(res, 'privacy.html');
     if (req.method === 'GET' && (path === '/delete-account' || path === '/delete-account/')) return staticPage(res, 'delete-account.html');
 
     /* accounts */
     if (path.startsWith('/auth/')) {
       if (req.method !== 'POST') return send(res, 405, { error: 'method' });
-      if (limited(ip, path === '/auth/refresh' ? 60 : 12)) return send(res, 429, { error: 'Too many requests, rate limit' });
+      if (limited(path === '/auth/refresh' ? 'refresh:' + ip : 'auth:' + ip, path === '/auth/refresh' ? 120 : 20)) return send(res, 429, { error: 'Too many requests, rate limit' });
       const b = await body(req);
       if (path === '/auth/signup') {
         const name = String(b.name || '').trim().slice(0, 20);
@@ -198,11 +225,13 @@ const server = http.createServer(async (req, res) => {
       }
       if (path === '/auth/login') {
         if (!emailOk(b.email) || typeof b.password !== 'string') return send(res, 400, { error: 'Invalid login credentials' });
+        // guessing one account's password from many addresses
+        if (limited('login:' + b.email.trim().toLowerCase(), 20, 15 * 60e3)) return send(res, 429, { error: 'Too many requests, rate limit' });
         const r = await pool.query('select auth.sign_in($1, $2) as id', [b.email, b.password]);
         return send(res, 200, await issue(r.rows[0].id));
       }
       if (path === '/auth/guest') {
-        if (limited('guest:' + ip, 10, 3600e3)) return send(res, 429, { error: 'Too many requests, rate limit' });
+        if (limited('guest:' + ip, 30, 3600e3)) return send(res, 429, { error: 'Too many requests, rate limit' });
         const r = await pool.query('select auth.guest($1) as id', [guestName()]);
         return send(res, 200, await issue(r.rows[0].id));
       }
@@ -226,7 +255,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (path === '/auth/refresh') {
         const h = sha(String(b.refresh_token || ''));
-        const r = await pool.query('delete from auth.refresh_tokens where token_hash = $1 and expires_at > now() returning user_id', [h]);
+        // the old token stays good for 7 more days: if this answer gets lost on a weak network the phone can ask again
+        // (a guest who loses the token loses the account, there is no password to come back with)
+        const r = await pool.query("update auth.refresh_tokens set expires_at = least(expires_at, now() + interval '7 days') where token_hash = $1 and expires_at > now() returning user_id", [h]);
         if (!r.rows.length) return send(res, 401, { error: 'Invalid refresh token' });
         return send(res, 200, await issue(r.rows[0].user_id));
       }
@@ -263,6 +294,7 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     const m = String(e.message || e);
     if (/User already registered|Invalid login credentials|google_taken|google_bad|google_off|not a guest/.test(m)) return send(res, 400, { error: m.match(/User already registered|Invalid login credentials|google_taken|google_bad|google_off|not a guest/)[0] });
+    if (/bad json|too large/.test(m)) return send(res, 400, { error: m });
     if (/not signed in|bad workout|bad token|unknown|violates|invalid input/.test(m)) return send(res, 400, { error: m });
     console.error(new Date().toISOString(), path, m);
     return send(res, 500, { error: 'Server error' });

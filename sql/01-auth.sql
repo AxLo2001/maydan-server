@@ -70,4 +70,9 @@ begin
   return true;
 end $$;
 
+-- refreshing a session shortens the old token instead of deleting it
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'maydan') then grant update (expires_at) on auth.refresh_tokens to maydan; end if;
+end $$;
+
 revoke all on function auth.sign_up(text, text, text), auth.sign_in(text, text), auth.set_password(text, text) from public, anon, authenticated;

@@ -5,18 +5,18 @@
 create or replace function public.challenge_for(d date) returns jsonb
 language sql immutable set search_path = '' as $$
   select (array[
-    jsonb_build_object('kind', 'km',      'goal', 3,     'reward', 60,  'title', 'امش 3 كيلو اليوم'),
+    jsonb_build_object('kind', 'km',      'goal', 3,     'reward', 60,  'title', 'اقطع 3 كيلو اليوم'),
     jsonb_build_object('kind', 'steps',   'goal', 5000,  'reward', 60,  'title', '5,000 خطوة اليوم'),
     jsonb_build_object('kind', 'minutes', 'goal', 30,    'reward', 60,  'title', '30 دقيقة حركة'),
     jsonb_build_object('kind', 'cells',   'goal', 10,    'reward', 70,  'title', 'احتل 10 خلايا جديدة'),
     jsonb_build_object('kind', 'steps',   'goal', 8000,  'reward', 90,  'title', '8,000 خطوة اليوم'),
     jsonb_build_object('kind', 'run_km',  'goal', 2,     'reward', 80,  'title', 'اجر 2 كيلو'),
     jsonb_build_object('kind', 'km',      'goal', 5,     'reward', 100, 'title', 'تحدي الـ 5 كيلو'),
-    jsonb_build_object('kind', 'early_km','goal', 1,     'reward', 70,  'title', 'امش كيلو قبل 9 الصبح'),
-    jsonb_build_object('kind', 'km',      'goal', 2,     'reward', 50,  'title', 'امش 2 كيلو اليوم'),
+    jsonb_build_object('kind', 'early_km','goal', 1,     'reward', 70,  'title', 'اقطع كيلو قبل 9 الصبح'),
+    jsonb_build_object('kind', 'km',      'goal', 2,     'reward', 50,  'title', 'اقطع 2 كيلو اليوم'),
     jsonb_build_object('kind', 'minutes', 'goal', 45,    'reward', 80,  'title', '45 دقيقة حركة'),
     jsonb_build_object('kind', 'steps',   'goal', 10000, 'reward', 120, 'title', 'تحدي الـ 10,000 خطوة'),
-    jsonb_build_object('kind', 'km',      'goal', 4,     'reward', 80,  'title', 'امش 4 كيلو اليوم')
+    jsonb_build_object('kind', 'km',      'goal', 4,     'reward', 80,  'title', 'اقطع 4 كيلو اليوم')
   ])[1 + ((d - date '2026-01-01') * 5 % 12 + 12) % 12]
 $$;
 
